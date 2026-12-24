@@ -20,10 +20,6 @@ jobs:
     # so setup-java resolves the JDK locally instead of calling api.adoptium.net on
     # every run (the Adoptium API outage on 2026-12-24 failed the slim runs).
     runs-on: ubuntu-latest
-    # JDK 17 (pre-JEP 400) takes the default charset from the locale, so a non-UTF-8
-    # environment makes println mangle Cyrillic to '?'. C.UTF-8 ships with Ubuntu 24.04.
-    env:
-      LANG: C.UTF-8
     steps:
       - uses: actions/checkout@v7
 
