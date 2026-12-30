@@ -10,6 +10,10 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   # GitHub delays scheduled ticks by hours, so a tick from the 06:00-10:30
   # Minsk window can land outside it. The schedule is a fallback only: a
