@@ -1,0 +1,166 @@
+name: Run CLI jar
+description: Downloads the released CLI jar, verifies its checksum and runs it with the service accounts.
+
+inputs:
+  task:
+    description: 'Jar task to run'
+    required: true
+  debug:
+    description: 'Dry-run: pass --debug to the jar'
+    required: false
+    default: 'false'
+  window_start:
+    description: 'First allowed Minsk hour for scheduled runs (0-23); empty disables the window gate'
+    required: false
+    default: ''
+  window_end:
+    description: 'First disallowed Minsk hour after window_start (0-23); empty disables the window gate'
+    required: false
+    default: ''
+  repo_path:
+    description: 'Slug of the private pipeline repository'
+    required: true
+  repo_token:
+    description: 'Token with read access to the private repository releases'
+    required: true
+  firebase_admin:
+    description: 'Base64 Firebase service account JSON'
+    required: true
+  google_sheets:
+    description: 'Base64 Google Sheets service account JSON'
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # GitHub delays scheduled ticks by hours, so a tick outside the allowed Minsk window is
+    # skipped. A dispatch always runs.
+    - name: Check schedule window
+      id: guard
+      shell: bash
+      env:
+        WINDOW_START: ${{ inputs.window_start }}
+        WINDOW_END: ${{ inputs.window_end }}
+      run: |
+        set -euo pipefail
+        if [ "$GITHUB_EVENT_NAME" != "schedule" ] || [ -z "$WINDOW_START" ] || [ -z "$WINDOW_END" ]; then
+          echo "allowed=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        # Minsk is UTC+3 year-round; derived from UTC so no tzdata is needed.
+        minsk_hour=$(( (10#$(date -u +%H) + 3) % 24 ))
+        start=$((10#$WINDOW_START))
+        end=$((10#$WINDOW_END))
+        allowed=false
+        if [ "$start" -le "$end" ]; then
+          if [ "$minsk_hour" -ge "$start" ] && [ "$minsk_hour" -lt "$end" ]; then allowed=true; fi
+        else
+          if [ "$minsk_hour" -ge "$start" ] || [ "$minsk_hour" -lt "$end" ]; then allowed=true; fi
+        fi
+        echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
+
+    # ubuntu-latest, not ubuntu-slim: its image ships Temurin 17 in the tool-cache,
+    # so setup-java resolves the JDK locally instead of calling api.adoptium.net on
+    # every run (the Adoptium API outage on 2026-12-24 failed the slim runs).
+    - name: Set up JDK 17
+      if: steps.guard.outputs.allowed == 'true'
+      uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: 17
+
+    - name: Resolve release
+      id: release
+      if: steps.guard.outputs.allowed == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.repo_token }}
+        PIPELINE_REPO: ${{ inputs.repo_path }}
+      run: |
+        set -euo pipefail
+        if [ -z "${PIPELINE_REPO:-}" ]; then
+          echo "::error::REPO_PATH secret is not set"
+          exit 1
+        fi
+        release=$(gh release view --repo "$PIPELINE_REPO" --json tagName,body)
+        tag=$(printf '%s' "$release" | jq -r .tagName)
+        sha=$(printf '%s' "$release" | jq -r .body | grep -oE 'sha256: [0-9a-f]{64}' | awk '{print $2}' | head -n1 || true)
+        if [ -z "$sha" ]; then
+          echo "::error::release $tag has no sha256 line in its notes"
+          exit 1
+        fi
+        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        echo "sha=$sha" >> "$GITHUB_OUTPUT"
+        echo "jar release: $tag"
+
+    # The private jar lives only in this public repo's cache, which the callers' jobs
+    # can read because they never run on pull_request events; keep it that way.
+    - name: Restore jar cache
+      id: jar-cache
+      if: steps.guard.outputs.allowed == 'true'
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/jar/grodno-roads-github-actions.jar
+        key: jar-${{ runner.os }}-${{ steps.release.outputs.tag }}
+
+    - name: Download jar
+      if: steps.guard.outputs.allowed == 'true' && steps.jar-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.repo_token }}
+        PIPELINE_REPO: ${{ inputs.repo_path }}
+        TAG: ${{ steps.release.outputs.tag }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/jar"
+        gh release download "$TAG" --repo "$PIPELINE_REPO" \
+          --pattern grodno-roads-github-actions.jar --dir "$RUNNER_TEMP/jar" --clobber
+
+    - name: Run jar
+      if: steps.guard.outputs.allowed == 'true'
+      shell: bash
+      env:
+        FIREBASE_ADMIN_B64: ${{ inputs.firebase_admin }}
+        GOOGLE_SHEETS_B64: ${{ inputs.google_sheets }}
+        EXPECTED_SHA: ${{ steps.release.outputs.sha }}
+        INPUT_TASK: ${{ inputs.task }}
+        INPUT_DEBUG: ${{ inputs.debug }}
+      run: |
+        set -euo pipefail
+
+        case "$INPUT_TASK" in
+          mobile-cameras-fetch|mobile-cameras-clear|remove-old-events|users-online) ;;
+          *)
+            echo "::error::unsupported task: $INPUT_TASK"
+            exit 1
+            ;;
+        esac
+
+        if [ -z "${FIREBASE_ADMIN_B64:-}" ]; then
+          echo "::error::FIREBASE_ADMIN_SERVICE_ACCOUNT secret is not set"
+          exit 1
+        fi
+        if [ -z "${GOOGLE_SHEETS_B64:-}" ]; then
+          echo "::error::GOOGLE_SHEETS_SERVICE_ACCOUNT secret is not set"
+          exit 1
+        fi
+
+        jar="$RUNNER_TEMP/jar/grodno-roads-github-actions.jar"
+        actual_sha=$(sha256sum "$jar" | awk '{print $1}')
+        if [ "$actual_sha" != "$EXPECTED_SHA" ]; then
+          echo "::error::jar sha256 mismatch: expected $EXPECTED_SHA, got $actual_sha"
+          exit 1
+        fi
+
+        umask 077
+        printf '%s' "$FIREBASE_ADMIN_B64" | base64 -d > "$RUNNER_TEMP/firebase-admin.json"
+        printf '%s' "$GOOGLE_SHEETS_B64" | base64 -d > "$RUNNER_TEMP/google-sheets.json"
+        chmod 600 "$RUNNER_TEMP/firebase-admin.json" "$RUNNER_TEMP/google-sheets.json"
+
+        export FIREBASE_ADMIN_SERVICE_ACCOUNT="$RUNNER_TEMP/firebase-admin.json"
+        export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-admin.json"
+        export GOOGLE_SHEETS_SERVICE_ACCOUNT="$RUNNER_TEMP/google-sheets.json"
+
+        args=("$INPUT_TASK")
+        if [ "${INPUT_DEBUG:-}" = "true" ]; then args+=(--debug); fi
+        java -Xms128m -Xmx512m -jar "$jar" "${args[@]}"

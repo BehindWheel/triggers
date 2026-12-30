@@ -14,14 +14,25 @@ concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   build:
-    uses: ./.github/workflows/run-jar.yml
-    with:
-      task: mobile-cameras-clear
-      debug: ${{ inputs.debug || false }}
-      window_start: '20'
-      window_end: '5'
-    secrets: inherit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Run jar
+        uses: ./.github/actions/run-jar
+        with:
+          task: mobile-cameras-clear
+          debug: ${{ inputs.debug || false }}
+          window_start: '20'
+          window_end: '5'
+          repo_path: ${{ secrets.REPO_PATH }}
+          repo_token: ${{ secrets.REPO_TOKEN }}
+          firebase_admin: ${{ secrets.FIREBASE_ADMIN_SERVICE_ACCOUNT }}
+          google_sheets: ${{ secrets.GOOGLE_SHEETS_SERVICE_ACCOUNT }}
