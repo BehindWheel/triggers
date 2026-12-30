@@ -1,9 +1,0 @@
-name: test jar
-
-on:
-  workflow_dispatch:
-
-jobs:
-  build:
-    uses: ./.github/workflows/run-jar.yml
-    secrets: inherit
