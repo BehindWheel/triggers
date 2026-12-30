@@ -4,17 +4,21 @@ on:
   schedule:
     - cron: "0 0 * * 0"
   workflow_dispatch:
- 
+
+permissions:
+  contents: write
+
 jobs:
   cronjob-based-github-action:
     name: Cronjob based github action
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      
+
       - name: Keep Alive Workflow
         uses: entepotenz/keep-github-actions-alive-min-dependencies@v1
         with:
           COMMIT_USER_NAME: ${{ github.repository_owner }}
-          COMMIT_USER_EMAIL: "egorikftp@gmail.com"
+          COMMIT_USER_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com"
           TIME_ELAPSED_THRESHOLD_IN_DAYS: 1
