@@ -30,13 +30,18 @@ jobs:
       - name: run jar
         env:
           GH_TOKEN: ${{ secrets.REPO_TOKEN }}
-          PIPELINE_REPO: BehindWheel/behind-wheel-pipeline
+          PIPELINE_REPO: ${{ secrets.REPO_PATH }}
           FIREBASE_ADMIN_B64: ${{ secrets.FIREBASE_ADMIN_SERVICE_ACCOUNT }}
           GOOGLE_SHEETS_B64: ${{ secrets.GOOGLE_SHEETS_SERVICE_ACCOUNT }}
           INPUT_TASK: ${{ inputs.task }}
           INPUT_DEBUG: ${{ inputs.debug }}
         run: |
           set -euo pipefail
+
+          if [ -z "${PIPELINE_REPO:-}" ]; then
+            echo "::error::REPO_PATH secret is not set"
+            exit 1
+          fi
 
           printf '%s' "$FIREBASE_ADMIN_B64" | base64 -d > "$RUNNER_TEMP/firebase-admin.json"
           printf '%s' "$GOOGLE_SHEETS_B64" | base64 -d > "$RUNNER_TEMP/google-sheets.json"
