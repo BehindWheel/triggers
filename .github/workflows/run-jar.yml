@@ -21,14 +21,6 @@ jobs:
     # every run (the Adoptium API outage on 2026-12-24 failed the slim runs).
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Add nested repo
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ secrets.REPO_PATH }}
-          token: ${{ secrets.REPO_TOKEN }}
-
       - name: set up JDK 17
         uses: actions/setup-java@v6
         with:
@@ -37,8 +29,30 @@ jobs:
 
       - name: run jar
         env:
-          GOOGLE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS }}
-          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/service_account.json
+          GH_TOKEN: ${{ secrets.REPO_TOKEN }}
+          REPO_PATH: ${{ secrets.REPO_PATH }}
+          FIREBASE_ADMIN_B64: ${{ secrets.FIREBASE_ADMIN_SERVICE_ACCOUNT }}
+          GOOGLE_SHEETS_B64: ${{ secrets.GOOGLE_SHEETS_SERVICE_ACCOUNT }}
+          INPUT_TASK: ${{ inputs.task }}
+          INPUT_DEBUG: ${{ inputs.debug }}
         run: |
-          printf '%s' "$GOOGLE_CREDENTIALS_JSON" > "$GOOGLE_APPLICATION_CREDENTIALS"
-          java -Xms128m -Xmx512m -jar jar/grodno-roads-github-actions.jar ${{ inputs.task }} ${{ inputs.debug && '--debug' || '' }}
+          set -euo pipefail
+
+          printf '%s' "$FIREBASE_ADMIN_B64" | base64 -d > "$RUNNER_TEMP/firebase-admin.json"
+          printf '%s' "$GOOGLE_SHEETS_B64" | base64 -d > "$RUNNER_TEMP/google-sheets.json"
+          chmod 600 "$RUNNER_TEMP/firebase-admin.json" "$RUNNER_TEMP/google-sheets.json"
+
+          export FIREBASE_ADMIN_SERVICE_ACCOUNT="$RUNNER_TEMP/firebase-admin.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/firebase-admin.json"
+          export GOOGLE_SHEETS_SERVICE_ACCOUNT="$RUNNER_TEMP/google-sheets.json"
+
+          tag=$(gh release view --repo "$REPO_PATH" --json tagName --jq .tagName)
+          echo "jar release: $tag"
+          mkdir -p "$RUNNER_TEMP/jar"
+          gh release download "$tag" --repo "$REPO_PATH" \
+            --pattern grodno-roads-github-actions.jar --dir "$RUNNER_TEMP/jar" --clobber
+
+          args=()
+          if [ -n "${INPUT_TASK:-}" ]; then args+=("$INPUT_TASK"); fi
+          if [ "${INPUT_DEBUG:-}" = "true" ]; then args+=(--debug); fi
+          java -Xms128m -Xmx512m -jar "$RUNNER_TEMP/jar/grodno-roads-github-actions.jar" "${args[@]}"
